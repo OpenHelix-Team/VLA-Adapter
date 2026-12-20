@@ -218,14 +218,17 @@ def evaluate_policy(model, env, eval_sr_path, eval_result_path, num_procs, procs
     eval_dir = get_log_dir(eval_dir)
     eval_sequences = get_sequences(num_sequences)
 
-    num_seq_per_procs = num_sequences // num_procs
-    eval_sequences = eval_sequences[num_seq_per_procs * procs_id:num_seq_per_procs * (procs_id + 1)]
+    start = len(eval_sequences) * procs_id // num_procs
+    stop = len(eval_sequences) * (procs_id + 1) // num_procs
+    eval_sequences = eval_sequences[start:stop]
+    if start == stop:
+        return []
 
     results = []
     if not debug:
         eval_sequences = tqdm(eval_sequences, position=0, leave=True)
 
-    sequence_i = 0
+    sequence_i = start
     for initial_state, eval_sequence in eval_sequences:
         result = evaluate_sequence(env, model, task_oracle, initial_state, eval_sequence, val_annotations, debug, eval_dir, sequence_i, ep_len)
         results.append(result)
@@ -896,7 +899,7 @@ def main(cfg: GenerateConfig):
 
 
     eva = DualSystemCalvinEvaluation(model, proprio_projector, noisy_action_projector, action_head, processor, use_x0_prediction=cfg.use_x0_prediction)
-    avg_reward = torch.tensor(evaluate_policy(
+    results = evaluate_policy(
         eva,
         env,
         eval_dir + 'success_rate.txt',
@@ -908,11 +911,12 @@ def main(cfg: GenerateConfig):
         num_sequences=1000,
         enrich_lang=cfg.enrich_lang,
         debug=False,
-    )).float().mean().to(DEVICE)
+    )
 
-    acc.wait_for_everyone()
-    avg_reward = acc.gather_for_metrics(avg_reward).mean()
+    totals = torch.tensor([sum(results), len(results)], device=acc.device)
+    total_reward, total_sequences = acc.reduce(totals, reduction="sum")
     if acc.is_main_process:
+        avg_reward = total_reward / total_sequences
         print('average success rate ', avg_reward)
 
 
